@@ -14,6 +14,7 @@
 
 import ChatBox from '@/components/ChatBox';
 import { SessionArtifactPreview } from '@/components/ChatBox/SessionArtifactPreview';
+import { SessionLoadingHalo } from '@/components/ChatBox/SessionLoadingHalo';
 import { HeaderBox } from '@/components/Session/HeaderBox';
 import { PreviewPanel } from '@/components/Session/PreviewPanel';
 import Workspace from '@/components/Workspace';
@@ -43,7 +44,7 @@ import {
   SessionMode,
   type SessionModeType,
 } from '@/types/constants';
-import { useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   useCallback,
   useEffect,
@@ -54,7 +55,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PreviewColumn } from './layout/PreviewColumn';
+import { PREVIEW_ENTRANCE_TWEEN, PreviewColumn } from './layout/PreviewColumn';
 import { getSessionColumnLayout, SUMMARY_WIDTH } from './layout/sessionColumns';
 import { usePreviewEntrance } from './layout/usePreviewEntrance';
 import {
@@ -69,6 +70,11 @@ import { SessionSidePanel } from './SidePanel';
  * centered composer; its Preview and Summary state live in a draft scope that
  * moves to the Session created by the first task.
  */
+export interface NewSessionComposerSlots {
+  /** First control in the composer toolbar, for example a Space chip. */
+  footerLeading?: ReactNode;
+}
+
 interface SessionProps {
   /** New session page: no Project until the first task creates one. */
   isNewProject?: boolean;
@@ -76,12 +82,15 @@ interface SessionProps {
   projectId?: string | null;
   /** Extra controls at the right end of the Session header (split panes). */
   headerActions?: ReactNode;
+  /** New session only: extra controls in the composer's toolbar. */
+  newSessionComposer?: NewSessionComposerSlots;
 }
 
 export default function Session({
   projectId,
   isNewProject = false,
   headerActions,
+  newSessionComposer,
 }: SessionProps) {
   const inheritedProjectId = useSessionProjectId();
   const id = projectId === undefined ? inheritedProjectId : projectId;
@@ -107,13 +116,18 @@ export default function Session({
         <SessionContent
           isNewProject={isNewProject}
           headerActions={headerActions}
+          newSessionComposer={newSessionComposer}
         />
       </div>
     </SessionPaneProvider>
   );
 }
 
-function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
+function SessionContent({
+  isNewProject = false,
+  headerActions,
+  newSessionComposer,
+}: SessionProps) {
   const { t } = useTranslation();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const { chatStore, projectStore } = useChatStoreAdapter();
@@ -503,7 +517,11 @@ function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
     !chatStore &&
     sessionExecution.state.route?.route === 'legacy'
   ) {
-    return null;
+    return (
+      <div className="relative h-full w-full">
+        <SessionLoadingHalo active label={t('chat.timeline-history-loading')} />
+      </div>
+    );
   }
 
   const sessionSidePanel =
@@ -562,7 +580,6 @@ function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
           }
           totalTokens={isNewProject ? 0 : (activeTask?.tokens ?? 0)}
           showTimelineStyle={!isNewProject}
-          showBack={!isNewProject}
           summary={{
             open: showSummary,
             onToggle: toggleSidePanel,
@@ -571,6 +588,7 @@ function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
             onPopoverOpenChange: setSummaryPopoverOpen,
             popoverBoundary: chatSideElement,
           }}
+          atWindowEdge={!showPreview}
           className={showPreview ? 'pr-ds-4' : undefined}
           trailingActions={headerActions}
         />
@@ -582,20 +600,37 @@ function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
                 embedded
                 sessionMode={displaySessionMode ?? SessionMode.SINGLE_AGENT}
                 onSessionModeChange={handleNewProjectSessionModeChange}
+                composerFooterLeading={newSessionComposer?.footerLeading}
               />
             ) : (
               <ChatBox />
             )}
           </div>
-          {showSummary ? (
-            <div
-              data-session-side-panel
-              style={{ width: SUMMARY_WIDTH }}
-              className="flex min-h-0 shrink-0 flex-col overflow-hidden"
-            >
-              {sessionSidePanel}
-            </div>
-          ) : null}
+          {/* Activity opens and closes by width, like Preview, so the chat
+              column and its composer resize smoothly beside it. Its content
+              keeps its full width, so it never reflows mid-animation. */}
+          <AnimatePresence initial={false}>
+            {showSummary ? (
+              <motion.div
+                key="session-side-panel"
+                data-session-side-panel
+                className="flex min-h-0 shrink-0 flex-col overflow-hidden"
+                initial={{ width: 0 }}
+                animate={{ width: SUMMARY_WIDTH }}
+                exit={{ width: 0 }}
+                transition={
+                  shouldReduceMotion ? { duration: 0 } : PREVIEW_ENTRANCE_TWEEN
+                }
+              >
+                <div
+                  className="flex min-h-0 flex-1 flex-col"
+                  style={{ width: SUMMARY_WIDTH }}
+                >
+                  {sessionSidePanel}
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </div>
       </div>
       {showPreview ? (
@@ -603,6 +638,9 @@ function SessionContent({ isNewProject = false, headerActions }: SessionProps) {
           key={`${scopeId}:${previewOpening?.requestId ?? 0}`}
           immediateOpening={previewEntrance.immediateOpening}
           immediateGeometry={previewEntrance.immediateGeometry}
+          settledWidth={
+            paneWidth !== null ? paneWidth - visibleChatSideWidth : null
+          }
           onEntranceComplete={previewEntrance.finishEntrance}
           resizeHandle={{
             isResizing: previewResize.isResizing,
